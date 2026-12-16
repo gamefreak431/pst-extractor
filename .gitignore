@@ -221,3 +221,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# pst-extractor: mailbox data and extraction output (real personal data, see
+# Technical Design §6.3). Test data is built inside the tests, never stored as files.
+*.pst
+*.PST
+*.ost
+*.OST
+*.csv
+*.mbox
+# readpst writes files named mbox/contacts, plus eight digits if the name is taken
+mbox
+mbox[0-9]*
+contacts
+contacts[0-9]*
+# readpst's converted files, inside whichever output folder the run was given
+readpst_output/
+# conventional names for the output folder itself
+output/
+output_*/
+out/
