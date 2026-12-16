@@ -74,7 +74,7 @@ A summary of what was found, written and skipped is printed at the end.
 ## Known limits
 
 - **Deleted Items is left out.** `readpst` finds that folder by its English name, so in a mailbox set up in another language, deleted emails are included.
-- **Emails whose only body is in RTF have a blank `body`.** The row is still written with all its other details.
+- **Emails whose only body is in Rich Text Format (RTF) have a blank `body`.** The row is still written with all its other details.
 - **Only emails and contacts are extracted.** Calendar items, tasks, notes and journal entries aren't.
 - **Attachments aren't exported.** `has_attachment` only shows whether an email had any. Images shown in the body (such as signature logos) and the calendar file on a meeting request don't count, so a real `.ics` file attached to an email isn't counted either.
 - **Some recipients show only a name.** When Outlook stored only a name in an email's `to` or `cc`, the address is filled in only if that name has exactly one address elsewhere in the mailbox. Every address still goes into `addresses.csv`.
