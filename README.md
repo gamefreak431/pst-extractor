@@ -2,6 +2,14 @@
 
 Python script that turns an Outlook PST into three CSVs (emails, contacts and unique addresses) that can be searched in Excel.
 
+## Why
+
+A `.pst` file is an Outlook mailbox export, and it can't be opened without Outlook. If you no longer have Outlook, or the account the PST came from, the emails and contacts inside are locked away. Outlook's own exports don't help much either: classic Outlook's CSV export leaves out email dates, and the new Outlook has no CSV export at all.
+
+This tool gets the data out in a form anyone can filter and search in Excel, without Outlook.
+
+## What it produces
+
 It runs `readpst` to convert the PST, reads the recipient lists `readpst` leaves out with `libpff-python`, and writes:
 
 | File | Contents |
@@ -62,6 +70,20 @@ A summary of what was found, written and skipped is printed at the end.
 | 0 | The run finished. Some items may have been skipped, so read the summary. |
 | 1 | The run failed. Delete the output folder before trying again. |
 | 2 | The arguments were wrong. |
+
+## Known limits
+
+- **Deleted Items is left out.** `readpst` finds that folder by its English name, so in a mailbox set up in another language, deleted emails are included.
+- **Emails whose only body is in RTF have a blank `body`.** The row is still written with all its other details.
+- **Only emails and contacts are extracted.** Calendar items, tasks, notes and journal entries aren't.
+- **Attachments aren't exported.** `has_attachment` only shows whether an email had any. Images shown in the body (such as signature logos) and the calendar file on a meeting request don't count, so a real `.ics` file attached to an email isn't counted either.
+- **Some recipients show only a name.** When Outlook stored only a name in an email's `to` or `cc`, the address is filled in only if that name has exactly one address elsewhere in the mailbox. Every address still goes into `addresses.csv`.
+- **Addresses in email bodies aren't collected.** `addresses.csv` is built from headers, recipient lists and contacts only.
+- **A contact holds at most three email addresses**, because that's all `readpst` exports.
+- **`readpst` may skip a few items.** The summary counts them, but `readpst` doesn't say what they were.
+- **Dates are in Melbourne time.** A date with no time zone is assumed to be Melbourne time already.
+- **Some cells are changed to suit Excel.** Any text cell longer than Excel's 32,767-character limit is cut and ends in ` [TRUNCATED]`. A cell that starts with `=`, `+`, `-` or `@`, or a number that starts with `0`, gets a leading apostrophe, so Excel doesn't treat it as a formula or drop the zero.
+- **Windows is only supported through WSL.**
 
 ## Development
 
