@@ -1,0 +1,22 @@
+[project]
+name = "pst-extractor"
+version = "0.1.0"
+description = "Extract emails from Outlook PST files"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "libpff-python>=20260926",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
