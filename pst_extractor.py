@@ -66,8 +66,8 @@ def excel_length(text: str) -> int:
 def excel_safe(text: str) -> str:
     """Return text made safe for one Excel cell.
 
-    1. Changes every line ending to "\\n", then removes other control
-       characters and spaces at the start and end.
+    1. Changes every line ending to "\\n", then removes control characters
+       other than line breaks and tabs, and spaces at the start and end.
     2. Adds an apostrophe if the text starts with a formula character, or
        is only digits and spaces starting with 0, so Excel keeps it as text.
     3. Cuts it to EXCEL_CELL_LIMIT, counted as Excel does, ending with
@@ -75,7 +75,7 @@ def excel_safe(text: str) -> str:
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = "".join(
-        char for char in text if unicodedata.category(char) != "Cc" or char == "\n"
+        char for char in text if unicodedata.category(char) != "Cc" or char in "\n\t"
     ).strip()
 
     needs_apostrophe = text.startswith(FORMULA_PREFIXES) or (
