@@ -71,6 +71,33 @@ A summary of what was found, written and skipped is printed at the end.
 | 1 | The run failed. Delete the output folder before trying again. |
 | 2 | The arguments were wrong. |
 
+### macOS: use a case-sensitive output folder
+
+On a default macOS disk, `readpst` fails on most mailboxes with this error:
+
+```txt
+mk_recurse_dir: Cannot change to directory Contacts: Not a directory
+```
+
+`readpst` writes a file named `contacts` beside the mailbox's `Contacts` folder, and a default macOS disk treats those as the same name. WSL isn't affected if the output folder is inside the Linux file system (not under `/mnt/c`).
+
+To avoid it, create a case-sensitive disk image outside this repo, and write the output there:
+
+```bash
+hdiutil create -size 20g -type SPARSE -fs "Case-sensitive APFS" -volname pst-work ~/pst-work
+hdiutil attach ~/pst-work.sparseimage
+uv run pst_extractor.py mailbox.pst /Volumes/pst-work/output_folder
+```
+
+`20g` is the most it can hold, and it only takes up space as it fills. Choose a size well above the PST's. Newer macOS versions warn that these commands are deprecated, but they still work.
+
+The image holds everything the run writes, so delete it once the output is no longer needed:
+
+```bash
+hdiutil detach /Volumes/pst-work
+rm ~/pst-work.sparseimage
+```
+
 ## Known limits
 
 - **Deleted Items is left out.** `readpst` finds that folder by its English name, so in a mailbox set up in another language, deleted emails are included.
@@ -83,6 +110,7 @@ A summary of what was found, written and skipped is printed at the end.
 - **`readpst` may skip a few items.** The summary counts them, but `readpst` doesn't say what they were.
 - **Dates are in Melbourne time.** A date with no time zone is assumed to be Melbourne time already.
 - **Some cells are changed to suit Excel.** Any text cell longer than Excel's 32,767-character limit is cut and ends in ` [TRUNCATED]`. A cell that starts with `=`, `+`, `-` or `@`, or a number that starts with `0`, gets a leading apostrophe, so Excel doesn't treat it as a formula or drop the zero.
+- **On macOS, the output folder must be on a case-sensitive disk.** See [the steps above](#macos-use-a-case-sensitive-output-folder). The script doesn't check for this.
 - **Windows is only supported through WSL.**
 
 ## Development

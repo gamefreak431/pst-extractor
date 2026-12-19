@@ -1,7 +1,11 @@
 """Extract emails and contacts from an Outlook .pst file into CSV files."""
 
+import re
+import shutil
+import subprocess
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 READPST_FLAGS = ["-r", "-j", "0", "-b"]
@@ -13,6 +17,7 @@ FORMULA_PREFIXES = ("=", "+", "-", "@")
 OUTPUT_TIMEZONE = ZoneInfo("Australia/Melbourne")
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 CSV_ENCODING = "utf-8-sig"
+FOLDER_LINE = re.compile(r'\t"(.*)" - (\d+) items done, (\d+) items skipped\.')
 
 
 @dataclass
@@ -58,6 +63,10 @@ class RecipientLists:
     unreadable: int
 
 
+class ExtractorError(Exception):
+    """A problem that stops the whole run."""
+
+
 def excel_length(text: str) -> int:
     """Return the length of text as Excel counts it (UTF-16 code units)."""
     return len(text.encode("utf-16-le")) // 2
@@ -92,3 +101,65 @@ def excel_safe(text: str) -> str:
         )
 
     return text
+
+
+def convert_pst(pst_path: Path, readpst_dir: Path) -> Conversion:
+    """Convert the PST into readpst_dir and return readpst's folder and skip counts.
+
+    Both counts are None if readpst's folder lines couldn't be read.
+    """
+    readpst_installed = shutil.which("readpst")
+    if not readpst_installed:
+        raise ExtractorError(
+            "readpst not installed on system.\n"
+            "Enter:\n"
+            "Mac: 'brew install libpst' or\n"
+            "Linux: 'sudo apt install pst-utils' in the terminal and try again"
+        )
+
+    readpst_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        readpst_output = subprocess.run(
+            ["readpst", *READPST_FLAGS, "-o", str(readpst_dir), str(pst_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        readpst_stdout = readpst_output.stdout
+        folder_counts = re.findall(FOLDER_LINE, readpst_stdout)
+
+        no_output_files = not (
+            find_output_files(readpst_dir, "mbox")
+            or find_output_files(readpst_dir, "contacts")
+        )
+
+        if no_output_files:
+            raise ExtractorError("readpst produced no emails or contacts")
+
+        if not folder_counts:
+            return Conversion(
+                folders=None,
+                skipped=None,
+            )
+
+        return Conversion(
+            folders=len(folder_counts),
+            skipped=sum(int(num[2]) for num in folder_counts),
+        )
+    except subprocess.CalledProcessError as err:
+        raise ExtractorError(f"readpst failed: {err.stderr or err.stdout}") from err
+
+
+def find_output_files(readpst_dir: Path, kind: str) -> list[Path]:
+    """
+    Return readpst's files of one kind ('mbox' or 'contacts'), sorted.
+    readpst adds eight digits to a file's name if the name is already taken.
+    """
+    name_pattern = re.compile(rf"{kind}(\d{{8}})?")
+    return sorted(
+        file_path
+        for file_path in readpst_dir.rglob(f"{kind}*")
+        if file_path.is_file() and name_pattern.fullmatch(file_path.name)
+    )
