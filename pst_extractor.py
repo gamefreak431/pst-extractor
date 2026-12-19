@@ -103,10 +103,6 @@ def excel_safe(text: str) -> str:
     return text
 
 
-tmp_output_dir = Path("~/code-repos/pst-extractor").expanduser() / READPST_DIR_NAME
-tmp_pst_path = Path("~/code-repos/pst-extractor/sample.pst").expanduser()
-
-
 def convert_pst(pst_path: Path, readpst_dir: Path) -> Conversion:
     """Convert the PST into readpst_dir and return readpst's folder and skip counts.
 
@@ -167,7 +163,3 @@ def find_output_files(readpst_dir: Path, kind: str) -> list[Path]:
         for file_path in readpst_dir.rglob(f"{kind}*")
         if file_path.is_file() and name_pattern.fullmatch(file_path.name)
     )
-
-
-if __name__ == "__main__":
-    print(convert_pst(tmp_pst_path, tmp_output_dir))
