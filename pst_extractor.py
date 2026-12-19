@@ -134,6 +134,14 @@ def convert_pst(pst_path: Path, readpst_dir: Path) -> Conversion:
         readpst_stdout = readpst_output.stdout
         folder_counts = re.findall(FOLDER_LINE, readpst_stdout)
 
+        no_output_files = not (
+            find_output_files(readpst_dir, "mbox")
+            or find_output_files(readpst_dir, "contacts")
+        )
+
+        if no_output_files:
+            raise ExtractorError("readpst produced no emails or contacts")
+
         if not folder_counts:
             return Conversion(
                 folders=None,
@@ -146,6 +154,19 @@ def convert_pst(pst_path: Path, readpst_dir: Path) -> Conversion:
         )
     except subprocess.CalledProcessError as err:
         raise ExtractorError(f"readpst failed: {err.stderr or err.stdout}") from err
+
+
+def find_output_files(readpst_dir: Path, kind: str) -> list[Path]:
+    """
+    Return readpst's files of one kind ('mbox' or 'contacts'), sorted.
+    readpst adds eight digits to a file's name if the name is already taken.
+    """
+    name_pattern = re.compile(rf"{kind}(\d{{8}})?")
+    return sorted(
+        file_path
+        for file_path in readpst_dir.rglob(f"{kind}*")
+        if file_path.is_file() and name_pattern.fullmatch(file_path.name)
+    )
 
 
 if __name__ == "__main__":
