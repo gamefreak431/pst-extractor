@@ -311,5 +311,11 @@ def name_key(name: str) -> str:
 
 
 def fill_address(name: str, lookup: NameLookup) -> str:
-    # address, or ""
-    pass
+    """Return an address only when the name has exactly one.
+
+    With none or several, it returns an empty string.
+    """
+    address = lookup.get(name_key(name), set())
+    if len(address) != 1:
+        return ""
+    return next(iter(address))

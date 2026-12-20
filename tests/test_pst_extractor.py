@@ -15,6 +15,7 @@ from pst_extractor import (
     convert_pst,
     excel_length,
     excel_safe,
+    fill_address,
     find_output_files,
     name_key,
     read_recipient_lists,
@@ -393,3 +394,30 @@ def test_read_recipient_lists_groups_a_names_addresses_in_the_lookup(pypff):
 )
 def test_name_key(name, expected):
     assert name_key(name) == expected
+
+
+# fill_address: Technical Design §7.3a and §7.5
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("John Smith", "john@example.com"),
+        ("Smith, John", "john@example.com"),
+        ("Jane Doe", ""),  # two addresses
+        ("Alex Nguyen", ""),  # not in the lookup
+    ],
+)
+def test_fill_address_needs_exactly_one_address(name, expected):
+    lookup = {
+        "john smith": {"john@example.com"},
+        "jane doe": {"jane@example.com", "jdoe@example.com"},
+    }
+    assert fill_address(name, lookup) == expected
+
+
+def test_fill_address_leaves_the_lookup_unchanged():
+    lookup = {"john smith": {"john@example.com"}}
+    fill_address("John Smith", lookup)
+    fill_address("Alex Nguyen", lookup)
+    assert lookup == {"john smith": {"john@example.com"}}
