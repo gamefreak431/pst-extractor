@@ -4,6 +4,12 @@ import re
 import shutil
 import subprocess
 import unicodedata
+
+try:
+    import pypff
+except ImportError:
+    pypff = None
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -163,3 +169,82 @@ def find_output_files(readpst_dir: Path, kind: str) -> list[Path]:
         for file_path in readpst_dir.rglob(f"{kind}*")
         if file_path.is_file() and name_pattern.fullmatch(file_path.name)
     )
+
+
+def _walk_folders(folder: "pypff.folder") -> Iterator["pypff.folder"]:
+    """Yield folder and every folder below it, except Deleted Items."""
+    if folder.name == "Deleted Items":
+        return
+    yield folder
+    for sub_folder in folder.sub_folders:
+        yield from _walk_folders(sub_folder)
+
+
+def _decode_mapi_string(entry: "pypff.record_entry") -> str:
+    if not entry.data:
+        return ""
+    # 0x001F = UTF-16LE (Unicode), 0x001E = ASCII / CP1252
+    encoding = "utf-16-le" if entry.value_type == 0x001F else "cp1252"
+    return entry.data.decode(encoding, errors="replace").rstrip("\x00")
+
+
+def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists:
+    if not pypff:
+        raise ExtractorError(
+            "libpff-python not installed: run 'uv sync' and try again."
+        )
+    try:
+        pst_file = pypff.file()
+        pst_file.open(str(pst_path))
+    except Exception as err:
+        raise ExtractorError(f"pypff error opening PST: {err}")
+
+    try:
+        root = pst_file.get_root_folder()
+        lookup: NameLookup = {}
+        unreadable = 0
+
+        for folder in _walk_folders(root):
+            for message in folder.sub_messages:
+                email_recipients = message.recipients
+
+                # Each record_set in message.recipients corresponds to one recipient
+                for recipient in email_recipients.record_sets:
+                    record = {"name": "", "email_address": ""}
+                    for entry in recipient.entries:
+                        match entry.entry_type:
+                            case 0x3001:
+                                record["name"] = _decode_mapi_string(entry)
+                            case 0x39FE:
+                                email_address = _decode_mapi_string(entry)
+                                if "@" in email_address:
+                                    record["email_address"] = email_address.lower()
+                            case 0x3003:
+                                email_address = _decode_mapi_string(entry).lower()
+                                if not record["email_address"] and "@" in email_address:
+                                    record["email_address"] = email_address
+
+                    name = record["name"]
+                    email = record["email_address"]
+                    if not email:
+                        continue
+
+                    if email not in addresses:
+                        addresses[email] = AddressRecord({}, {}, {})
+
+                    if name:
+                        addresses[email].display_names[name] = None
+                        lookup.setdefault(name_key(name), set()).add(email)
+    finally:
+        pst_file.close()
+
+    return RecipientLists(lookup=lookup, unreadable=unreadable)
+
+
+def name_key(name: str) -> str:
+    pass
+
+
+def fill_address(name: str, lookup: NameLookup) -> str:
+    # address, or ""
+    pass
