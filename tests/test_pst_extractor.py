@@ -1,9 +1,11 @@
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import pst_extractor
 from pst_extractor import (
     EXCEL_CELL_LIMIT,
     READPST_FLAGS,
@@ -14,6 +16,7 @@ from pst_extractor import (
     excel_length,
     excel_safe,
     find_output_files,
+    read_recipient_lists,
 )
 
 
@@ -251,3 +254,110 @@ def test_find_output_files_ignores_other_files(tmp_path):
 def test_find_output_files_ignores_a_folder_with_a_matching_name(tmp_path):
     make_files(tmp_path, ["mbox/mbox"])
     assert find_output_files(tmp_path, "mbox") == [tmp_path / "mbox" / "mbox"]
+
+
+# read_recipient_lists: Technical Design §7.3a, with a stand-in for pypff
+
+
+def make_record_set(properties):
+    """Build one record set from {property number: text}."""
+    return SimpleNamespace(
+        entries=[
+            SimpleNamespace(
+                entry_type=number, value_type=0x001F, data=text.encode("utf-16-le")
+            )
+            for number, text in properties.items()
+        ]
+    )
+
+
+class FakeMessage:
+    """Stands in for pypff.message. recipients is a list of property dicts."""
+
+    recipients = None  # on the class too, because the "too old" check looks there
+
+    def __init__(self, recipients=None, message_class="IPM.Note"):
+        self.record_sets = [make_record_set({0x001A: message_class})]
+        if recipients is not None:
+            self.recipients = SimpleNamespace(
+                record_sets=[make_record_set(recipient) for recipient in recipients]
+            )
+
+
+class FakeFolder:
+    """Stands in for pypff.folder."""
+
+    def __init__(self, name, messages=(), sub_folders=()):
+        self.name = name
+        self.messages = messages
+        self.sub_folders = sub_folders
+        self.number_of_sub_messages = len(messages)
+
+    def get_sub_message(self, position):
+        return self.messages[position]
+
+
+class FakePypff:
+    """Stands in for the pypff module, and for the file object it opens."""
+
+    def __init__(self):
+        self.message = FakeMessage
+        self.root = FakeFolder(None)
+        self.open_error = None
+        self.opened = None
+        self.closed = False
+
+    def file(self):
+        return self
+
+    def open(self, path):
+        if self.open_error:
+            raise self.open_error
+        self.opened = path
+
+    def get_root_folder(self):
+        return self.root
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def pypff(monkeypatch):
+    fake = FakePypff()
+    monkeypatch.setattr(pst_extractor, "pypff", fake)
+    return fake
+
+
+def test_read_recipient_lists_adds_addresses_and_closes_the_pst(pypff):
+    jane = {0x3001: "Jane Smith", 0x39FE: "Jane@example.com"}
+    inbox = FakeFolder("Inbox", [FakeMessage([jane])])
+    pypff.root = FakeFolder(None, sub_folders=[inbox])
+    addresses = {}
+
+    result = read_recipient_lists(PST_PATH, addresses)
+
+    assert list(addresses) == ["jane@example.com"]
+    assert list(addresses["jane@example.com"].display_names) == ["Jane Smith"]
+    assert result.unreadable == 0
+    assert pypff.opened == str(PST_PATH)
+    assert pypff.closed
+
+
+def test_read_recipient_lists_fails_when_pypff_is_missing(monkeypatch):
+    monkeypatch.setattr(pst_extractor, "pypff", None)
+    with pytest.raises(ExtractorError, match="not installed.*uv sync"):
+        read_recipient_lists(PST_PATH, {})
+
+
+def test_read_recipient_lists_fails_when_pypff_is_too_old(pypff):
+    pypff.message = object  # like older versions, it has no recipients
+    with pytest.raises(ExtractorError, match="too old.*uv sync"):
+        read_recipient_lists(PST_PATH, {})
+    assert pypff.opened is None
+
+
+def test_read_recipient_lists_fails_when_the_pst_cannot_be_opened(pypff):
+    pypff.open_error = OSError("unable to open file")
+    with pytest.raises(ExtractorError, match="unable to open file"):
+        read_recipient_lists(PST_PATH, {})

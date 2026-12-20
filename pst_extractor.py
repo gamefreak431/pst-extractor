@@ -254,12 +254,18 @@ def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists
     lookup of names to addresses, and how many items couldn't be read. Those
     are logged and skipped.
 
-    Raises ExtractorError if libpff-python is missing or can't open the PST.
+    Raises ExtractorError if libpff-python is missing, too old or can't open
+    the PST.
     """
     if not pypff:
         raise ExtractorError(
             "libpff-python not installed: run 'uv sync' and try again."
         )
+    if not hasattr(pypff.message, "recipients"):
+        raise ExtractorError(
+            "libpff-python is too old to read recipients: run 'uv sync' and try again."
+        )
+
     try:
         pst_file = pypff.file()
         pst_file.open(str(pst_path))
