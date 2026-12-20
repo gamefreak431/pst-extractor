@@ -375,6 +375,99 @@ def test_read_recipient_lists_groups_a_names_addresses_in_the_lookup(pypff):
     assert result.lookup == {"john smith": {"john@example.com", "js@example.com"}}
 
 
+def message_to(address, message_class="IPM.Note"):
+    recipient = {0x3001: "Jane Smith", 0x39FE: address}
+    return FakeMessage([recipient], message_class)
+
+
+def test_read_recipient_lists_reads_every_folder_except_deleted_items(pypff):
+    deep = FakeFolder("Deep", [message_to("deep@example.com")])
+    inside_deleted = FakeFolder("Old", [message_to("old@example.com")])
+    pypff.root = FakeFolder(
+        None,
+        sub_folders=[
+            FakeFolder("Inbox", [message_to("inbox@example.com")], [deep]),
+            FakeFolder(
+                "Deleted Items", [message_to("deleted@example.com")], [inside_deleted]
+            ),
+            FakeFolder("Sent Items", [message_to("sent@example.com")]),
+        ],
+    )
+    addresses = {}
+
+    read_recipient_lists(PST_PATH, addresses)
+
+    assert set(addresses) == {
+        "inbox@example.com",
+        "deep@example.com",
+        "sent@example.com",
+    }
+
+
+@pytest.mark.parametrize(
+    ("message_class", "is_read"),
+    [
+        ("IPM.Note", True),
+        ("IPM.Note.SMIME", True),
+        ("IPM.Schedule.Meeting.Request", True),
+        ("REPORT.IPM.Note.NDR", True),
+        ("IPM.Appointment", False),
+        ("IPM.Contact", False),
+    ],
+)
+def test_read_recipient_lists_reads_only_email_classes(pypff, message_class, is_read):
+    pypff.root = FakeFolder("Inbox", [message_to("jane@example.com", message_class)])
+    addresses = {}
+
+    result = read_recipient_lists(PST_PATH, addresses)
+
+    assert ("jane@example.com" in addresses) == is_read
+    assert result.unreadable == 0
+
+
+class DamagedMessage(FakeMessage):
+    """Raises OSError when its recipients are read, as pypff does."""
+
+    @property
+    def recipients(self):
+        raise OSError("private@example.com")
+
+
+def test_read_recipient_lists_counts_and_logs_a_damaged_message(pypff, caplog):
+    no_recipient_list = FakeMessage()
+    pypff.root = FakeFolder(
+        "Inbox",
+        [no_recipient_list, DamagedMessage(), message_to("jane@example.com")],
+    )
+    addresses = {}
+
+    result = read_recipient_lists(PST_PATH, addresses)
+
+    assert result.unreadable == 1
+    assert list(addresses) == ["jane@example.com"]
+    assert caplog.messages == [
+        "Unreadable recipient list: folder Inbox, item 2 (OSError)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("recipient", "expected"),
+    [
+        ({0x39FE: "Jane@example.com", 0x3003: "x@example.com"}, ["jane@example.com"]),
+        ({0x3003: "x@example.com", 0x39FE: "Jane@example.com"}, ["jane@example.com"]),
+        ({0x39FE: "/O=EXAMPLE", 0x3003: "Jane@example.com"}, ["jane@example.com"]),
+        ({0x39FE: "/O=EXAMPLE", 0x3003: "/O=EXAMPLE"}, []),
+    ],
+)
+def test_read_recipient_lists_chooses_the_address(pypff, recipient, expected):
+    pypff.root = FakeFolder("Inbox", [FakeMessage([recipient])])
+    addresses = {}
+
+    read_recipient_lists(PST_PATH, addresses)
+
+    assert list(addresses) == expected
+
+
 # name_key: Technical Design §7.3a
 
 
