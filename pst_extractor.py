@@ -1,5 +1,6 @@
 """Extract emails and contacts from an Outlook .pst file into CSV files."""
 
+import logging
 import re
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
 
 READPST_FLAGS = ["-r", "-j", "0", "-b"]
 READPST_DIR_NAME = "readpst_output"
@@ -188,6 +191,42 @@ def _decode_mapi_string(entry: "pypff.record_entry") -> str:
     return entry.data.decode(encoding, errors="replace").rstrip("\x00")
 
 
+def _read_recipients(
+    message: "pypff.message", addresses: Addresses, lookup: NameLookup
+) -> None:
+    """Add one message's recipients to addresses and lookup."""
+    email_recipients = message.recipients
+    if email_recipients is None:
+        return
+    # Each record_set in message.recipients corresponds to one recipient
+    for recipient in email_recipients.record_sets:
+        record = {"name": "", "email_address": ""}
+        for entry in recipient.entries:
+            match entry.entry_type:
+                case 0x3001:
+                    record["name"] = _decode_mapi_string(entry)
+                case 0x39FE:
+                    email_address = _decode_mapi_string(entry)
+                    if "@" in email_address:
+                        record["email_address"] = email_address.lower()
+                case 0x3003:
+                    email_address = _decode_mapi_string(entry).lower()
+                    if not record["email_address"] and "@" in email_address:
+                        record["email_address"] = email_address
+
+        name = record["name"]
+        email = record["email_address"]
+        if not email:
+            continue
+
+        if email not in addresses:
+            addresses[email] = AddressRecord({}, {}, {})
+
+        if name:
+            addresses[email].display_names[name] = None
+            lookup.setdefault(name_key(name), set()).add(email)
+
+
 def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists:
     if not pypff:
         raise ExtractorError(
@@ -205,36 +244,19 @@ def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists
         unreadable = 0
 
         for folder in _walk_folders(root):
-            for message in folder.sub_messages:
-                email_recipients = message.recipients
+            for position in range(folder.number_of_sub_messages):
+                try:
+                    message = folder.get_sub_message(position)
+                    _read_recipients(message, addresses, lookup)
+                except Exception as err:
+                    unreadable += 1
+                    logger.warning(
+                        "Unreadable recipient list: folder %s, item %d (%s)",
+                        folder.name,
+                        position + 1,
+                        type(err).__name__,
+                    )
 
-                # Each record_set in message.recipients corresponds to one recipient
-                for recipient in email_recipients.record_sets:
-                    record = {"name": "", "email_address": ""}
-                    for entry in recipient.entries:
-                        match entry.entry_type:
-                            case 0x3001:
-                                record["name"] = _decode_mapi_string(entry)
-                            case 0x39FE:
-                                email_address = _decode_mapi_string(entry)
-                                if "@" in email_address:
-                                    record["email_address"] = email_address.lower()
-                            case 0x3003:
-                                email_address = _decode_mapi_string(entry).lower()
-                                if not record["email_address"] and "@" in email_address:
-                                    record["email_address"] = email_address
-
-                    name = record["name"]
-                    email = record["email_address"]
-                    if not email:
-                        continue
-
-                    if email not in addresses:
-                        addresses[email] = AddressRecord({}, {}, {})
-
-                    if name:
-                        addresses[email].display_names[name] = None
-                        lookup.setdefault(name_key(name), set()).add(email)
     finally:
         pst_file.close()
 
