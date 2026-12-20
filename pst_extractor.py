@@ -27,6 +27,7 @@ OUTPUT_TIMEZONE = ZoneInfo("Australia/Melbourne")
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 CSV_ENCODING = "utf-8-sig"
 FOLDER_LINE = re.compile(r'\t"(.*)" - (\d+) items done, (\d+) items skipped\.')
+EMAIL_CLASSES = ("IPM.Note", "IPM.Schedule.Meeting", "REPORT")
 
 
 @dataclass
@@ -184,6 +185,11 @@ def _walk_folders(folder: "pypff.folder") -> Iterator["pypff.folder"]:
 
 
 def _decode_mapi_string(entry: "pypff.record_entry") -> str:
+    """Return a PST text entry as a string, or "" if it has no data.
+
+    Bytes that can't be decoded are replaced, so a damaged name or address
+    doesn't raise an error.
+    """
     if not entry.data:
         return ""
     # 0x001F = UTF-16LE (Unicode), 0x001E = ASCII / CP1252
@@ -191,10 +197,24 @@ def _decode_mapi_string(entry: "pypff.record_entry") -> str:
     return entry.data.decode(encoding, errors="replace").rstrip("\x00")
 
 
+def _is_email(message: "pypff.message") -> bool:
+    """Return True for emails, meeting requests and delivery reports."""
+    for record_set in message.record_sets:
+        for entry in record_set.entries:
+            if entry.entry_type == 0x001A:
+                return _decode_mapi_string(entry).startswith(EMAIL_CLASSES)
+    return False
+
+
 def _read_recipients(
     message: "pypff.message", addresses: Addresses, lookup: NameLookup
 ) -> None:
-    """Add one message's recipients to addresses and lookup."""
+    """Add one message's recipients to addresses and lookup.
+
+    Uses the address in 0x39FE, or 0x3003 if that has no "@". A recipient
+    with no "@" in either is ignored, because it's an internal Exchange ID.
+    Does nothing if the message has no recipient list.
+    """
     email_recipients = message.recipients
     if email_recipients is None:
         return
@@ -228,6 +248,14 @@ def _read_recipients(
 
 
 def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists:
+    """Read every email's recipient list straight from the PST.
+
+    Adds each address to addresses, which is changed in place. Returns a
+    lookup of names to addresses, and how many items couldn't be read. Those
+    are logged and skipped.
+
+    Raises ExtractorError if libpff-python is missing or can't open the PST.
+    """
     if not pypff:
         raise ExtractorError(
             "libpff-python not installed: run 'uv sync' and try again."
@@ -247,6 +275,8 @@ def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists
             for position in range(folder.number_of_sub_messages):
                 try:
                     message = folder.get_sub_message(position)
+                    if not _is_email(message):
+                        continue
                     _read_recipients(message, addresses, lookup)
                 except Exception as err:
                     unreadable += 1

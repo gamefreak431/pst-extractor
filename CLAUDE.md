@@ -53,7 +53,7 @@ A real PST holds someone's private mailbox, plus third parties' names, addresses
 
 ## Design rules to keep
 These come from the Technical Design. If a change would break one, flag it rather than working around it.
-- **Boundaries (§5.1):** only `convert_pst` and `find_output_files` know about `readpst` (its flags, messages and file names). Only the Recipients group (`read_recipient_lists` and its helpers `_walk_folders`, `_read_recipients` and `_decode_mapi_string`) uses `libpff-python` (`pypff`).
+- **Boundaries (§5.1):** only `convert_pst` and `find_output_files` know about `readpst` (its flags, messages and file names). Only the Recipients group (`read_recipient_lists` and its helpers `_walk_folders`, `_is_email`, `_read_recipients` and `_decode_mapi_string`) uses `libpff-python` (`pypff`).
 - **Excel safety (§7.8):** every text cell in all three CSVs goes through `excel_safe`. The script's own `date` and `has_attachment` values are the only exceptions. Nothing else changes text to suit Excel.
 - **Constants (§6.4):** constants (`readpst` flags, delimiter, cell limit, time zone, encoding and so on) sit at the top of `pst_extractor.py`. There is no config file. Don't inline them.
 - **No silent losses (§6.1):** one bad email or contact never stops the run. It is skipped, counted and logged, and the run continues. Only run-level problems (`ExtractorError`, `OSError`) stop it. For emails and contacts, found always equals written plus skipped; if not, the run exits 1.
