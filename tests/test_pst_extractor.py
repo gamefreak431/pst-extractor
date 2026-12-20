@@ -16,6 +16,7 @@ from pst_extractor import (
     excel_length,
     excel_safe,
     find_output_files,
+    name_key,
     read_recipient_lists,
 )
 
@@ -361,3 +362,34 @@ def test_read_recipient_lists_fails_when_the_pst_cannot_be_opened(pypff):
     pypff.open_error = OSError("unable to open file")
     with pytest.raises(ExtractorError, match="unable to open file"):
         read_recipient_lists(PST_PATH, {})
+
+
+def test_read_recipient_lists_groups_a_names_addresses_in_the_lookup(pypff):
+    first = FakeMessage([{0x3001: "Smith, John", 0x39FE: "john@example.com"}])
+    second = FakeMessage([{0x3001: "john  smith", 0x39FE: "js@example.com"}])
+    pypff.root = FakeFolder("Inbox", [first, second])
+
+    result = read_recipient_lists(PST_PATH, {})
+
+    assert result.lookup == {"john smith": {"john@example.com", "js@example.com"}}
+
+
+# name_key: Technical Design §7.3a
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Smith, John", "john smith"),
+        ("John Smith", "john smith"),
+        ("john  smith", "john smith"),
+        ("Smith,John", "john smith"),
+        (" John\tSmith ", "john smith"),
+        ("John Smith,", "john smith"),
+        ("Smith, John, Jr", "smith, john, jr"),
+        ("Cher", "cher"),
+        (",", ""),
+    ],
+)
+def test_name_key(name, expected):
+    assert name_key(name) == expected

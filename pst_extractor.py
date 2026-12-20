@@ -300,7 +300,14 @@ def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists
 
 
 def name_key(name: str) -> str:
-    pass
+    """Return name in a form that matches however it was written.
+
+    Only used for matching, never written to a file.
+    """
+    parts = name.split(",")
+    if len(parts) == 2:
+        name = f"{parts[1]} {parts[0]}"
+    return " ".join(name.casefold().split())
 
 
 def fill_address(name: str, lookup: NameLookup) -> str:
