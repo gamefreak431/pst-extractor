@@ -5,15 +5,15 @@ import re
 import shutil
 import subprocess
 import unicodedata
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 try:
     import pypff
 except ImportError:
     pypff = None
-from collections.abc import Iterator
-from dataclasses import dataclass
-from pathlib import Path
-from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -75,42 +75,6 @@ class RecipientLists:
 
 class ExtractorError(Exception):
     """A problem that stops the whole run."""
-
-
-def excel_length(text: str) -> int:
-    """Return the length of text as Excel counts it (UTF-16 code units)."""
-    return len(text.encode("utf-16-le")) // 2
-
-
-def excel_safe(text: str) -> str:
-    """Return text made safe for one Excel cell.
-
-    1. Changes every line ending to "\\n", then removes control characters
-       other than line breaks and tabs, and spaces at the start and end.
-    2. Adds an apostrophe if the text starts with a formula character, or
-       is only digits and spaces starting with 0, so Excel keeps it as text.
-    3. Cuts it to EXCEL_CELL_LIMIT, counted as Excel does, ending with
-       TRUNCATION_MARKER and without splitting an emoji.
-    """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = "".join(
-        char for char in text if unicodedata.category(char) != "Cc" or char in "\n\t"
-    ).strip()
-
-    needs_apostrophe = text.startswith(FORMULA_PREFIXES) or (
-        text.replace(" ", "").isdigit() and text.startswith("0")
-    )
-    if needs_apostrophe:
-        text = f"'{text}"
-
-    if excel_length(text) > EXCEL_CELL_LIMIT:
-        byte_limit = (EXCEL_CELL_LIMIT - excel_length(TRUNCATION_MARKER)) * 2
-        text = (
-            text.encode("utf-16-le")[:byte_limit].decode("utf-16-le", errors="ignore")
-            + TRUNCATION_MARKER
-        )
-
-    return text
 
 
 def convert_pst(pst_path: Path, readpst_dir: Path) -> Conversion:
@@ -175,78 +139,6 @@ def find_output_files(readpst_dir: Path, kind: str) -> list[Path]:
     )
 
 
-def _walk_folders(folder: "pypff.folder") -> Iterator["pypff.folder"]:
-    """Yield folder and every folder below it, except Deleted Items."""
-    if folder.name == "Deleted Items":
-        return
-    yield folder
-    for sub_folder in folder.sub_folders:
-        yield from _walk_folders(sub_folder)
-
-
-def _decode_mapi_string(entry: "pypff.record_entry") -> str:
-    """Return a PST text entry as a string, or "" if it has no data.
-
-    Bytes that can't be decoded are replaced, so a damaged name or address
-    doesn't raise an error.
-    """
-    if not entry.data:
-        return ""
-    # 0x001F = UTF-16LE (Unicode), 0x001E = ASCII / CP1252
-    encoding = "utf-16-le" if entry.value_type == 0x001F else "cp1252"
-    return entry.data.decode(encoding, errors="replace").rstrip("\x00")
-
-
-def _is_email(message: "pypff.message") -> bool:
-    """Return True for emails, meeting requests and delivery reports."""
-    for record_set in message.record_sets:
-        for entry in record_set.entries:
-            if entry.entry_type == 0x001A:
-                return _decode_mapi_string(entry).startswith(EMAIL_CLASSES)
-    return False
-
-
-def _read_recipients(
-    message: "pypff.message", addresses: Addresses, lookup: NameLookup
-) -> None:
-    """Add one message's recipients to addresses and lookup.
-
-    Uses the address in 0x39FE, or 0x3003 if that has no "@". A recipient
-    with no "@" in either is ignored, because it's an internal Exchange ID.
-    Does nothing if the message has no recipient list.
-    """
-    email_recipients = message.recipients
-    if email_recipients is None:
-        return
-    # Each record_set in message.recipients corresponds to one recipient
-    for recipient in email_recipients.record_sets:
-        record = {"name": "", "email_address": ""}
-        for entry in recipient.entries:
-            match entry.entry_type:
-                case 0x3001:
-                    record["name"] = _decode_mapi_string(entry)
-                case 0x39FE:
-                    email_address = _decode_mapi_string(entry)
-                    if "@" in email_address:
-                        record["email_address"] = email_address.lower()
-                case 0x3003:
-                    email_address = _decode_mapi_string(entry).lower()
-                    if not record["email_address"] and "@" in email_address:
-                        record["email_address"] = email_address
-
-        name = record["name"]
-        email = record["email_address"]
-        if not email:
-            continue
-
-        if email not in addresses:
-            addresses[email] = AddressRecord({}, {}, {})
-
-        if name:
-            addresses[email].display_names[name] = None
-            lookup.setdefault(name_key(name), set()).add(email)
-
-
 def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists:
     """Read every email's recipient list straight from the PST.
 
@@ -299,6 +191,78 @@ def read_recipient_lists(pst_path: Path, addresses: Addresses) -> RecipientLists
     return RecipientLists(lookup=lookup, unreadable=unreadable)
 
 
+def _walk_folders(folder: "pypff.folder") -> Iterator["pypff.folder"]:
+    """Yield folder and every folder below it, except Deleted Items."""
+    if folder.name == "Deleted Items":
+        return
+    yield folder
+    for sub_folder in folder.sub_folders:
+        yield from _walk_folders(sub_folder)
+
+
+def _is_email(message: "pypff.message") -> bool:
+    """Return True for emails, meeting requests and delivery reports."""
+    for record_set in message.record_sets:
+        for entry in record_set.entries:
+            if entry.entry_type == 0x001A:
+                return _decode_mapi_string(entry).startswith(EMAIL_CLASSES)
+    return False
+
+
+def _read_recipients(
+    message: "pypff.message", addresses: Addresses, lookup: NameLookup
+) -> None:
+    """Add one message's recipients to addresses and lookup.
+
+    Uses the address in 0x39FE, or 0x3003 if that has no "@". A recipient
+    with no "@" in either is ignored, because it's an internal Exchange ID.
+    Does nothing if the message has no recipient list.
+    """
+    email_recipients = message.recipients
+    if email_recipients is None:
+        return
+    # Each record_set in message.recipients corresponds to one recipient
+    for recipient in email_recipients.record_sets:
+        record = {"name": "", "email_address": ""}
+        for entry in recipient.entries:
+            match entry.entry_type:
+                case 0x3001:
+                    record["name"] = _decode_mapi_string(entry)
+                case 0x39FE:
+                    email_address = _decode_mapi_string(entry)
+                    if "@" in email_address:
+                        record["email_address"] = email_address.lower()
+                case 0x3003:
+                    email_address = _decode_mapi_string(entry).lower()
+                    if not record["email_address"] and "@" in email_address:
+                        record["email_address"] = email_address
+
+        name = record["name"]
+        email = record["email_address"]
+        if not email:
+            continue
+
+        if email not in addresses:
+            addresses[email] = AddressRecord({}, {}, {})
+
+        if name:
+            addresses[email].display_names[name] = None
+            lookup.setdefault(name_key(name), set()).add(email)
+
+
+def _decode_mapi_string(entry: "pypff.record_entry") -> str:
+    """Return a PST text entry as a string, or "" if it has no data.
+
+    Bytes that can't be decoded are replaced, so a damaged name or address
+    doesn't raise an error.
+    """
+    if not entry.data:
+        return ""
+    # 0x001F = UTF-16LE (Unicode), 0x001E = ASCII / CP1252
+    encoding = "utf-16-le" if entry.value_type == 0x001F else "cp1252"
+    return entry.data.decode(encoding, errors="replace").rstrip("\x00")
+
+
 def name_key(name: str) -> str:
     """Return name in a form that matches however it was written.
 
@@ -319,3 +283,39 @@ def fill_address(name: str, lookup: NameLookup) -> str:
     if len(address) != 1:
         return ""
     return next(iter(address))
+
+
+def excel_safe(text: str) -> str:
+    """Return text made safe for one Excel cell.
+
+    1. Changes every line ending to "\\n", then removes control characters
+       other than line breaks and tabs, and spaces at the start and end.
+    2. Adds an apostrophe if the text starts with a formula character, or
+       is only digits and spaces starting with 0, so Excel keeps it as text.
+    3. Cuts it to EXCEL_CELL_LIMIT, counted as Excel does, ending with
+       TRUNCATION_MARKER and without splitting an emoji.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(
+        char for char in text if unicodedata.category(char) != "Cc" or char in "\n\t"
+    ).strip()
+
+    needs_apostrophe = text.startswith(FORMULA_PREFIXES) or (
+        text.replace(" ", "").isdigit() and text.startswith("0")
+    )
+    if needs_apostrophe:
+        text = f"'{text}"
+
+    if excel_length(text) > EXCEL_CELL_LIMIT:
+        byte_limit = (EXCEL_CELL_LIMIT - excel_length(TRUNCATION_MARKER)) * 2
+        text = (
+            text.encode("utf-16-le")[:byte_limit].decode("utf-16-le", errors="ignore")
+            + TRUNCATION_MARKER
+        )
+
+    return text
+
+
+def excel_length(text: str) -> int:
+    """Return the length of text as Excel counts it (UTF-16 code units)."""
+    return len(text.encode("utf-16-le")) // 2
