@@ -7,6 +7,7 @@ import subprocess
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,22 @@ DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 CSV_ENCODING = "utf-8-sig"
 FOLDER_LINE = re.compile(r'\t"(.*)" - (\d+) items done, (\d+) items skipped\.')
 EMAIL_CLASSES = ("IPM.Note", "IPM.Schedule.Meeting", "REPORT")
+
+
+class PropertyTag(IntEnum):
+    """What a PST entry holds, as its MAPI property number."""
+
+    MESSAGE_CLASS = 0x001A  # e.g. IPM.Note, IPM.Appointment
+    DISPLAY_NAME = 0x3001  # a recipient's name
+    EMAIL_ADDRESS = 0x3003  # an address, or an internal Exchange ID
+    SMTP_ADDRESS = 0x39FE  # an internet address
+
+
+class ValueType(IntEnum):
+    """How a PST text entry is encoded."""
+
+    UNICODE = 0x001F  # UTF-16LE
+    STRING8 = 0x001E  # 8-bit text, read as cp1252
 
 
 @dataclass
@@ -204,7 +221,7 @@ def _is_email(message: "pypff.message") -> bool:
     """Return True for emails, meeting requests and delivery reports."""
     for record_set in message.record_sets:
         for entry in record_set.entries:
-            if entry.entry_type == 0x001A:
+            if entry.entry_type == PropertyTag.MESSAGE_CLASS:
                 return _decode_mapi_string(entry).startswith(EMAIL_CLASSES)
     return False
 
@@ -214,7 +231,7 @@ def _read_recipients(
 ) -> None:
     """Add one message's recipients to addresses and lookup.
 
-    Uses the address in 0x39FE, or 0x3003 if that has no "@". A recipient
+    Uses SMTP_ADDRESS, or EMAIL_ADDRESS if that has no "@". A recipient
     with no "@" in either is ignored, because it's an internal Exchange ID.
     Does nothing if the message has no recipient list.
     """
@@ -226,13 +243,13 @@ def _read_recipients(
         record = {"name": "", "email_address": ""}
         for entry in recipient.entries:
             match entry.entry_type:
-                case 0x3001:
+                case PropertyTag.DISPLAY_NAME:
                     record["name"] = _decode_mapi_string(entry)
-                case 0x39FE:
+                case PropertyTag.SMTP_ADDRESS:
                     email_address = _decode_mapi_string(entry)
                     if "@" in email_address:
                         record["email_address"] = email_address.lower()
-                case 0x3003:
+                case PropertyTag.EMAIL_ADDRESS:
                     email_address = _decode_mapi_string(entry).lower()
                     if not record["email_address"] and "@" in email_address:
                         record["email_address"] = email_address
@@ -258,8 +275,7 @@ def _decode_mapi_string(entry: "pypff.record_entry") -> str:
     """
     if not entry.data:
         return ""
-    # 0x001F = UTF-16LE (Unicode), 0x001E = ASCII / CP1252
-    encoding = "utf-16-le" if entry.value_type == 0x001F else "cp1252"
+    encoding = "utf-16-le" if entry.value_type == ValueType.UNICODE else "cp1252"
     return entry.data.decode(encoding, errors="replace").rstrip("\x00")
 
 
