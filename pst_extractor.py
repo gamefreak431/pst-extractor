@@ -7,6 +7,8 @@ import subprocess
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
+from email.header import Header, decode_header, make_header
+from email.message import Message
 from enum import IntEnum
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -299,6 +301,50 @@ def fill_address(name: str, lookup: NameLookup) -> str:
     if len(address) != 1:
         return ""
     return next(iter(address))
+
+
+def read_header(msg: Message, name: str) -> str:
+    """Return a header as one line of text, or "" if the email doesn't have it.
+
+    This is step 1 of reading a header. Encoded words such as
+    =?utf-8?q?caf=C3=A9?= are left encoded, because address headers must be
+    split before names are decoded. _decode_words does step 2.
+
+    The email library returns a Header object, not a str, when the header
+    holds non-ASCII bytes. readpst writes those bytes as UTF-8, so they are
+    decoded as UTF-8, and any that aren't valid are replaced. A header
+    written over several lines is joined into one line.
+    """
+    raw_header = msg.get(name)
+    if not raw_header:
+        return ""
+
+    if isinstance(raw_header, Header):
+        pieces = decode_header(raw_header)
+        raw_bytes = b"".join(part for part, _charset in pieces)
+        header = raw_bytes.decode("utf-8", errors="replace")
+    else:
+        header = raw_header
+
+    normalised_header = re.sub(r"\r?\n[ \t]+", " ", header)
+    return normalised_header
+
+
+def _decode_words(text: str) -> str:
+    """Return text with its encoded words decoded.
+
+    This is step 2 of reading a header, after read_header. build_email_row
+    calls it on the subject, and read_addresses on each name after
+    splitting, so an encoded comma can't split one person into two.
+
+    If an encoded word uses an unknown encoding, or its bytes don't match
+    the encoding it names, the original text is returned.
+    """
+    try:
+        decoded_text = str(make_header(decode_header(text)))
+    except (LookupError, UnicodeDecodeError):
+        decoded_text = text
+    return decoded_text
 
 
 def excel_safe(text: str) -> str:
