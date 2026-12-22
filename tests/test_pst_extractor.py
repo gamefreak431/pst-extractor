@@ -1,3 +1,4 @@
+import mailbox
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,12 +13,14 @@ from pst_extractor import (
     TRUNCATION_MARKER,
     Conversion,
     ExtractorError,
+    _decode_words,
     convert_pst,
     excel_length,
     excel_safe,
     fill_address,
     find_output_files,
     name_key,
+    read_header,
     read_recipient_lists,
 )
 
@@ -514,3 +517,107 @@ def test_fill_address_leaves_the_lookup_unchanged():
     fill_address("John Smith", lookup)
     fill_address("Alex Nguyen", lookup)
     assert lookup == {"john smith": {"john@example.com"}}
+
+
+# read_header: Technical Design §7.5, step 1
+
+
+def make_message(headers: bytes) -> mailbox.mboxMessage:
+    """Build a message the way process_emails gets one from mailbox.mbox."""
+    return mailbox.mboxMessage(headers + b"\n\nBody text.\n")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        b"From: jane@example.com",  # no Subject header
+        b"Subject: ",  # Subject header with no text
+    ],
+)
+def test_read_header_is_blank_when_missing_or_empty(headers):
+    assert read_header(make_message(headers), "Subject") == ""
+
+
+def test_read_header_leaves_plain_text_unchanged():
+    msg = make_message(b"Subject: Quarterly report")
+    assert read_header(msg, "Subject") == "Quarterly report"
+
+
+def test_read_header_decodes_raw_utf8():
+    msg = make_message("Subject: Café menu".encode())
+    assert read_header(msg, "Subject") == "Café menu"
+
+
+def test_read_header_replaces_bytes_that_are_not_utf8():
+    msg = make_message(b"Subject: Caf\xe9 menu")  # cp1252 byte for é
+    assert read_header(msg, "Subject") == "Caf\ufffd menu"
+
+
+def test_read_header_leaves_encoded_words_encoded():
+    msg = make_message(b"Subject: =?utf-8?q?caf=C3=A9?=")
+    assert read_header(msg, "Subject") == "=?utf-8?q?caf=C3=A9?="
+
+
+def test_read_header_decodes_raw_utf8_but_leaves_encoded_words():
+    msg = make_message("Subject: Café =?utf-8?q?men=C3=BC?=".encode())
+    assert read_header(msg, "Subject") == "Café =?utf-8?q?men=C3=BC?="
+
+
+def test_read_header_keeps_an_encoded_comma_for_read_addresses_to_split():
+    msg = make_message(
+        b"To: =?utf-8?q?Smith=2C_John?= <john@example.com>, jane@example.com"
+    )
+    assert read_header(msg, "To") == (
+        "=?utf-8?q?Smith=2C_John?= <john@example.com>, jane@example.com"
+    )
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        b"Subject: First part\n second part",
+        b"Subject: First part\r\n\tsecond part",
+        b"Subject: First part\n   second part",
+    ],
+)
+def test_read_header_unfolds_to_one_line_with_one_space(headers):
+    assert read_header(make_message(headers), "Subject") == "First part second part"
+
+
+# _decode_words: Technical Design §7.5, step 2
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", ""),
+        ("Quarterly report", "Quarterly report"),
+        ("=?utf-8?q?caf=C3=A9?=", "café"),
+        ("=?UTF-8?Q?caf=C3=A9?=", "café"),
+        ("=?utf-8?b?Y2Fmw6k=?=", "café"),
+        ("=?iso-8859-1?q?caf=E9?=", "café"),
+        ("Re: =?utf-8?q?caf=C3=A9?= menu", "Re: café menu"),
+        ("=?utf-8?q?caf?= =?utf-8?q?=C3=A9?=", "café"),  # adjacent words join
+        ("=?utf-8?q?Smith=2C_John?=", "Smith, John"),
+    ],
+)
+def test_decode_words(text, expected):
+    assert _decode_words(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "=?x-made-up?q?caf=E9?=",  # unknown encoding
+        "=?utf-8?q?caf=E9?=",  # bytes don't match the encoding named
+    ],
+)
+def test_decode_words_keeps_the_original_text_when_it_cannot_decode(text):
+    assert _decode_words(text) == text
+
+
+def test_decode_words_keeps_the_original_when_raw_and_encoded_text_mix():
+    # A known v1 limitation (§7.5): the text stays readable, but the
+    # encoded word isn't decoded.
+    text = "Café =?utf-8?q?men=C3=BC?="
+    assert _decode_words(text) == text
