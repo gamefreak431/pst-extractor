@@ -20,6 +20,7 @@ from pst_extractor import (
     fill_address,
     find_output_files,
     name_key,
+    read_addresses,
     read_header,
     read_recipient_lists,
 )
@@ -621,3 +622,136 @@ def test_decode_words_keeps_the_original_when_raw_and_encoded_text_mix():
     # encoded word isn't decoded.
     text = "Café =?utf-8?q?men=C3=BC?="
     assert _decode_words(text) == text
+
+
+# read_addresses: Technical Design §7.5, standard headers split with getaddresses
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        pytest.param(
+            "Jane Smith <jane@example.com>, bob@example.com",
+            [("Jane Smith", "jane@example.com"), ("", "bob@example.com")],
+            id="names and bare addresses",
+        ),
+        pytest.param(
+            '"Smith, John" <john@example.com>',
+            [("Smith, John", "john@example.com")],
+            id="quoted comma",
+        ),
+        pytest.param(
+            "Zoë Park <zoe@example.com>",
+            [("Zoë Park", "zoe@example.com")],
+            id="accented name",
+        ),
+        pytest.param(
+            "=?utf-8?q?Zo=C3=AB_Park?= <zoe@example.com>",
+            [("Zoë Park", "zoe@example.com")],
+            id="encoded name decoded",
+        ),
+    ],
+)
+def test_read_addresses_standard_header(header, expected):
+    assert read_addresses(header) == expected
+
+
+def test_read_addresses_keeps_a_name_with_an_encoded_comma_as_one_person():
+    header = "=?utf-8?q?Smith=2C_John?= <john@example.com>, jane@example.com"
+    assert read_addresses(header) == [
+        ("Smith, John", "john@example.com"),
+        ("", "jane@example.com"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Jane Smith <jane@example.com>, not-an-address, bob@example.com",
+        "Jane Smith <jane@example.com>, MAILER-DAEMON, bob@example.com",
+    ],
+)
+def test_read_addresses_skips_an_entry_without_an_at_sign(header):
+    assert read_addresses(header) == [
+        ("Jane Smith", "jane@example.com"),
+        ("", "bob@example.com"),
+    ]
+
+
+# read_addresses: Technical Design §7.5, the ";" fallback for Outlook display names
+
+
+def test_read_addresses_splits_display_names_on_semicolons():
+    # The §7.5 case: three entries, one with an address. Names are not
+    # filled in from the lookup here; build_email_row does that.
+    header = "Jane Smith; bob@example.com; Smith, John"
+    assert read_addresses(header) == [
+        ("Jane Smith", ""),
+        ("", "bob@example.com"),
+        ("Smith, John", ""),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        pytest.param(
+            "Jane Smith; Bob Lee <bob@example.com>",
+            [("Jane Smith", ""), ("Bob Lee", "bob@example.com")],
+            id="name with address",
+        ),
+        pytest.param(
+            "Smith, John <john@example.com>; Jane Smith",
+            [("Smith, John", "john@example.com"), ("Jane Smith", "")],
+            id="comma kept in name",
+        ),
+        pytest.param(
+            '"Zoe Park" <zoe@example.com>; Jane Smith',
+            [("Zoe Park", "zoe@example.com"), ("Jane Smith", "")],
+            id="quotes removed from name",
+        ),
+    ],
+)
+def test_read_addresses_finds_the_address_in_a_piece(header, expected):
+    assert read_addresses(header) == expected
+
+
+def test_read_addresses_decodes_a_whole_encoded_list_before_splitting():
+    header = "=?utf-8?q?Zo=C3=AB_Park=3B_bob=40example=2Ecom=3B_Smith=2C_John?="
+    assert read_addresses(header) == [
+        ("Zoë Park", ""),
+        ("", "bob@example.com"),
+        ("Smith, John", ""),
+    ]
+
+
+def test_read_addresses_takes_every_address_from_a_malformed_piece():
+    header = "Jane Smith; jane@example.com bob@example.com"
+    assert read_addresses(header) == [
+        ("Jane Smith", ""),
+        ("", "jane@example.com"),
+        ("", "bob@example.com"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        pytest.param("MAILER-DAEMON", [], id="placeholder only"),
+        pytest.param("mailer-daemon; Jane Smith", [("Jane Smith", "")], id="any case"),
+    ],
+)
+def test_read_addresses_drops_readpst_placeholders(header, expected):
+    assert read_addresses(header) == expected
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        pytest.param("", [], id="missing header"),
+        pytest.param(" ; ", [], id="only separators"),
+        pytest.param("Jane Smith;", [("Jane Smith", "")], id="trailing semicolon"),
+    ],
+)
+def test_read_addresses_ignores_empty_pieces(header, expected):
+    assert read_addresses(header) == expected
