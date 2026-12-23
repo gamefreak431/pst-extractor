@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from email.header import Header, decode_header, make_header
 from email.message import Message
+from email.utils import getaddresses
 from enum import IntEnum
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -31,6 +32,8 @@ DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 CSV_ENCODING = "utf-8-sig"
 FOLDER_LINE = re.compile(r'\t"(.*)" - (\d+) items done, (\d+) items skipped\.')
 EMAIL_CLASSES = ("IPM.Note", "IPM.Schedule.Meeting", "REPORT")
+READPST_PLACEHOLDERS = ("MAILER-DAEMON",)  # names readpst writes when it has no address
+EMAIL_ADDRESS_REGEX = re.compile(r"[^\s<>;,\"]+@[^\s<>;,\"]+")
 
 
 class PropertyTag(IntEnum):
@@ -330,6 +333,49 @@ def read_header(msg: Message, name: str) -> str:
     return normalised_header
 
 
+def read_addresses(header: str) -> list[tuple[str, str]]:
+    """Return each person in an address header as (display name, address).
+
+    Takes a header from read_header, with its encoded words still encoded.
+    A standard header is split with getaddresses before names are decoded,
+    so an encoded comma can't split one person into two.
+
+    If that finds no address with an "@", the header holds Outlook display
+    names. It is decoded first, then split on ";", and readpst placeholders
+    are dropped. In each piece:
+
+    - a name with no address gives (name, ""). build_email_row fills in the
+      address from the lookup, so it isn't done here.
+    - one address gives the address, and whatever is left as the name.
+    - several addresses means the header is malformed, so each address is
+      returned with a blank name.
+
+    A missing header gives an empty list.
+    """
+    name_address_pairs = getaddresses([header])
+    normalised_addresses = [
+        (_decode_words(display_name), address)
+        for display_name, address in name_address_pairs
+        if "@" in address
+    ]
+    if not normalised_addresses:
+        decoded_pieces = [
+            word.strip()
+            for word in _decode_words(header).split(";")
+            if word.strip().upper() not in READPST_PLACEHOLDERS and word.strip()
+        ]
+        for piece in decoded_pieces:
+            match EMAIL_ADDRESS_REGEX.findall(piece):
+                case []:
+                    normalised_addresses.append((piece, ""))
+                case [address]:
+                    display_name = EMAIL_ADDRESS_REGEX.sub("", piece).strip(' <>"')
+                    normalised_addresses.append((display_name, address))
+                case addresses:
+                    normalised_addresses.extend(("", address) for address in addresses)
+    return normalised_addresses
+
+
 def _decode_words(text: str) -> str:
     """Return text with its encoded words decoded.
 
@@ -345,6 +391,10 @@ def _decode_words(text: str) -> str:
     except (LookupError, UnicodeDecodeError):
         decoded_text = text
     return decoded_text
+
+
+def format_date(header: str) -> str:
+    pass
 
 
 def excel_safe(text: str) -> str:
